@@ -66,7 +66,7 @@ type Miner struct {
 	// subscribeTopics and unsubscribeTopics change PubSub subscriptions.
 	// Swappable in tests.
 	subscribeTopics   func(ctx context.Context, topics []*model.PubSubTopic) []*model.PubSubTopic
-	unsubscribeTopics func(topics []*model.PubSubTopic) error
+	unsubscribeTopics func(topics []*model.PubSubTopic) []*model.PubSubTopic
 
 	priorities []model.Priority
 
@@ -98,7 +98,7 @@ func NewMiner(cfg *config.AccountConfig, log *logger.Logger, runtime *runtimecfg
 	m.subscribeTopics = func(ctx context.Context, topics []*model.PubSubTopic) []*model.PubSubTopic {
 		return m.pubsub.Subscribe(ctx, topics)
 	}
-	m.unsubscribeTopics = func(topics []*model.PubSubTopic) error {
+	m.unsubscribeTopics = func(topics []*model.PubSubTopic) []*model.PubSubTopic {
 		return m.pubsub.Unsubscribe(topics)
 	}
 

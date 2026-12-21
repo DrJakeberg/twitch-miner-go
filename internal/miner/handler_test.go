@@ -75,7 +75,7 @@ func newTestMiner(t *testing.T) (*Miner, *mockTwitch) {
 		subscribeTopics: func(context.Context, []*model.PubSubTopic) []*model.PubSubTopic {
 			return nil
 		},
-		unsubscribeTopics: func([]*model.PubSubTopic) error { return nil },
+		unsubscribeTopics: func([]*model.PubSubTopic) []*model.PubSubTopic { return nil },
 	}
 
 	return m, mock

@@ -17,12 +17,17 @@ type topicRecorder struct {
 	mu               sync.Mutex
 	subscribed       map[string]bool
 	reject           map[string]bool
+	keep             map[string]bool
 	subscribeCalls   int
 	unsubscribeCalls int
 }
 
 func recordTopics(m *Miner) *topicRecorder {
-	r := &topicRecorder{subscribed: make(map[string]bool), reject: make(map[string]bool)}
+	r := &topicRecorder{
+		subscribed: make(map[string]bool),
+		reject:     make(map[string]bool),
+		keep:       make(map[string]bool),
+	}
 	m.subscribeTopics = func(_ context.Context, topics []*model.PubSubTopic) []*model.PubSubTopic {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -37,14 +42,19 @@ func recordTopics(m *Miner) *topicRecorder {
 		}
 		return failed
 	}
-	m.unsubscribeTopics = func(topics []*model.PubSubTopic) error {
+	m.unsubscribeTopics = func(topics []*model.PubSubTopic) []*model.PubSubTopic {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.unsubscribeCalls++
+		var failed []*model.PubSubTopic
 		for _, topic := range topics {
+			if r.keep[topic.String()] {
+				failed = append(failed, topic)
+				continue
+			}
 			delete(r.subscribed, topic.String())
 		}
-		return nil
+		return failed
 	}
 	return r
 }
@@ -263,4 +273,35 @@ func TestCheckAllStreamersOnline_SubscribesEventTopicsOfLiveChannels(t *testing.
 	m.checkAllStreamersOnline(context.Background())
 
 	expectTopics(t, r, allEventTopics, "after the initial online check")
+}
+
+func TestEventTopics_FailedUnsubscribesAreRetried(t *testing.T) {
+	m, _ := newTestMiner(t)
+	r := recordTopics(m)
+	s := trackedChannel(m)
+	ctx := context.Background()
+	start := time.Date(2026, 11, 25, 20, 0, 0, 0, time.UTC)
+
+	m.reconcileEventTopics(ctx, s, true, start)
+	m.reconcileEventTopics(ctx, s, false, start.Add(time.Hour))
+
+	r.mu.Lock()
+	r.keep["raid.100"] = true
+	r.mu.Unlock()
+	expired := start.Add(time.Hour + eventTopicGrace)
+	m.reconcileEventTopics(ctx, s, false, expired)
+	expectTopics(t, r, []string{"raid.100"}, "while the pool cannot unsubscribe the raid topic")
+
+	r.mu.Lock()
+	delete(r.keep, "raid.100")
+	r.mu.Unlock()
+	m.reconcileEventTopics(ctx, s, false, expired.Add(time.Minute))
+	expectTopics(t, r, []string{}, "on the next check")
+
+	m.eventTopicsMu.Lock()
+	remaining := len(m.eventTopics)
+	m.eventTopicsMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected no reconcile state once every topic is gone, got %d entries", remaining)
+	}
 }
