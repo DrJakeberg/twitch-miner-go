@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -229,5 +230,65 @@ func TestSubscribe_StartsConnectionCreatedWhileRunning(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a connection created after Run never sent its LISTEN")
+	}
+}
+
+func topicStrings(topics []*model.PubSubTopic) []string {
+	out := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		out = append(out, topic.String())
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestReconnect_CarriesOverTopicsChangedWhileDialing(t *testing.T) {
+	pool, _ := newTestPool(t)
+	streamer := testStreamer("somechannel", "42")
+	kept := model.NewStreamerTopic(model.PubSubTopicVideoPlayback, streamer)
+	removed := model.NewStreamerTopic(model.PubSubTopicPredictions, streamer)
+	added := model.NewStreamerTopic(model.PubSubTopicRaid, streamer)
+
+	if failed := pool.Subscribe(context.Background(), []*model.PubSubTopic{kept, removed}); len(failed) != 0 {
+		t.Fatalf("unexpected failures: %d", len(failed))
+	}
+	oldConn := pool.conns[0]
+
+	dialing := make(chan struct{})
+	release := make(chan struct{})
+	pool.dial = func(_ context.Context, index int) (*Connection, error) {
+		close(dialing)
+		<-release
+		conn := newTestConnection(nil)
+		conn.index = index
+		return conn, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	type result struct {
+		conn *Connection
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		conn, err := pool.reconnect(ctx, oldConn)
+		done <- result{conn, err}
+	}()
+
+	<-dialing
+	if failed := pool.Subscribe(ctx, []*model.PubSubTopic{added}); len(failed) != 0 {
+		t.Fatalf("unexpected failures while reconnecting: %d", len(failed))
+	}
+	_ = pool.Unsubscribe([]*model.PubSubTopic{removed})
+	close(release)
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("reconnect: %v", res.err)
+	}
+	want := topicStrings([]*model.PubSubTopic{kept, added})
+	if got := topicStrings(res.conn.Topics()); !slices.Equal(got, want) {
+		t.Fatalf("expected the new connection to hold %v, got %v", want, got)
 	}
 }
