@@ -63,6 +63,12 @@ type Miner struct {
 	eventTopics   map[string]*eventTopicState
 	eventTopicsMu sync.Mutex
 
+	// eventTopicRequests holds the latest queued reconciliation per channel
+	// ID; eventTopicWake signals runEventTopicSync that requests are queued.
+	eventTopicRequests   map[string]eventTopicRequest
+	eventTopicRequestsMu sync.Mutex
+	eventTopicWake       chan struct{}
+
 	// subscribeTopics and unsubscribeTopics change PubSub subscriptions.
 	// Swappable in tests.
 	subscribeTopics   func(ctx context.Context, topics []*model.PubSubTopic) []*model.PubSubTopic
@@ -94,6 +100,7 @@ func NewMiner(cfg *config.AccountConfig, log *logger.Logger, runtime *runtimecfg
 		priorities:        cfg.ParsedPriorities(),
 		lastWatching:      make(map[string]bool),
 		runtime:           runtime,
+		eventTopicWake:    make(chan struct{}, 1),
 	}
 	m.subscribeTopics = func(ctx context.Context, topics []*model.PubSubTopic) []*model.PubSubTopic {
 		return m.pubsub.Subscribe(ctx, topics)
@@ -248,6 +255,9 @@ func (m *Miner) Run(ctx context.Context) error {
 	m.eventTopicsMu.Lock()
 	m.eventTopics = make(map[string]*eventTopicState)
 	m.eventTopicsMu.Unlock()
+	m.eventTopicRequestsMu.Lock()
+	m.eventTopicRequests = make(map[string]eventTopicRequest)
+	m.eventTopicRequestsMu.Unlock()
 
 	m.subscribeAllTopics(ctx)
 
@@ -263,6 +273,10 @@ func (m *Miner) Run(ctx context.Context) error {
 
 	g.Go(func() error {
 		return m.chat.Run(ctx)
+	})
+
+	g.Go(func() error {
+		return m.runEventTopicSync(ctx)
 	})
 
 	startupInitDone := &sync.WaitGroup{}
@@ -462,7 +476,7 @@ func (m *Miner) checkAllStreamersOnline(ctx context.Context) {
 					"streamer", streamer.Username, "error", err)
 				return
 			}
-			m.syncEventTopicsToOnlineState(ctx, streamer)
+			m.queueEventTopicSyncForOnlineState(streamer)
 
 			streamer.Mu.RLock()
 			isOnline := streamer.IsOnline

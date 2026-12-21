@@ -44,7 +44,7 @@ func (m *Miner) addStreamer(ctx context.Context, s *model.Streamer) {
 	m.streamersMu.Unlock()
 
 	m.subscribeTopics(ctx, []*model.PubSubTopic{model.NewStreamerTopic(model.PubSubTopicVideoPlayback, s)})
-	m.syncEventTopicsToOnlineState(ctx, s)
+	m.queueEventTopicSyncForOnlineState(s)
 
 	if !s.IsCategoryWatched && !s.IsTeamWatched {
 		m.log.Info("➕ Added",

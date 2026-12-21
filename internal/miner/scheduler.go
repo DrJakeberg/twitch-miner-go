@@ -254,18 +254,27 @@ func (m *Miner) runMonitorLoop(ctx context.Context) error {
 		case <-ticker.C:
 			ticker.Reset(time.Duration(20+rand.IntN(40)) * time.Second)
 
-			streamers := m.getStreamers()
-			for _, s := range streamers {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if err := m.twitch.CheckStreamerOnline(ctx, s); err != nil {
-					m.log.Debug("Online check failed",
-						"streamer", s.Username, "error", err)
-					continue
-				}
-				m.syncEventTopicsToOnlineState(ctx, s)
+			if err := m.checkStreamersOnline(ctx); err != nil {
+				return err
 			}
 		}
 	}
+}
+
+// checkStreamersOnline refreshes every streamer's online state and queues the
+// reconciliation of its event topics, which also drops them once the grace
+// period after going offline has passed.
+func (m *Miner) checkStreamersOnline(ctx context.Context) error {
+	for _, s := range m.getStreamers() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := m.twitch.CheckStreamerOnline(ctx, s); err != nil {
+			m.log.Debug("Online check failed",
+				"streamer", s.Username, "error", err)
+			continue
+		}
+		m.queueEventTopicSyncForOnlineState(s)
+	}
+	return nil
 }
