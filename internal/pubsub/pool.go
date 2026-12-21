@@ -363,9 +363,10 @@ func (p *Pool) runConnection(ctx context.Context, conn *Connection) error {
 // it in the pool, starts a new forwarder, and re-subscribes all topics.
 // It returns the new connection so the caller can continue using it directly,
 // avoiding any extra goroutine spawning.
+//
+// The old connection stays in the pool while dialing, so topics may still be
+// added to or removed from it; its topics are therefore read at the swap.
 func (p *Pool) reconnect(ctx context.Context, oldConn *Connection) (*Connection, error) {
-	topics := oldConn.Topics()
-
 	// Close the old connection: closes the WebSocket and the messages channel,
 	// which causes the old forwarder goroutine to exit.
 	oldConn.Close()
@@ -376,6 +377,8 @@ func (p *Pool) reconnect(ctx context.Context, oldConn *Connection) (*Connection,
 	}
 
 	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	for i, c := range p.conns {
 		if c == oldConn {
 			p.conns[i] = newConn
@@ -383,9 +386,8 @@ func (p *Pool) reconnect(ctx context.Context, oldConn *Connection) (*Connection,
 		}
 	}
 	p.startForwarder(ctx, newConn)
-	p.mu.Unlock()
 
-	if err := newConn.Subscribe(topics); err != nil {
+	if err := newConn.Subscribe(oldConn.Topics()); err != nil {
 		return nil, fmt.Errorf("re-subscribing topics after reconnection: %w", err)
 	}
 
