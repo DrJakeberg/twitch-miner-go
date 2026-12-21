@@ -3,8 +3,11 @@ package pubsub
 import (
 	"context"
 	"encoding/json"
+	"net"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	authpkg "github.com/Guliveer/twitch-miner-go/internal/auth"
 	"github.com/Guliveer/twitch-miner-go/internal/logger"
@@ -272,5 +275,64 @@ func TestHandleResponse_ReconnectClosesConnection(t *testing.T) {
 		}
 	default:
 		t.Fatal("expected messages channel to close after reconnect request")
+	}
+}
+
+func TestDialConnection_GivesUpOnUnansweredHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	// Accept the TCP connection but never answer the WebSocket upgrade.
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+
+	log, _ := logger.Setup(logger.Config{Level: 100})
+	start := time.Now()
+	_, err = dialConnection(context.Background(), "ws://"+ln.Addr().String(), 100*time.Millisecond, 0, &mockAuthProvider{}, log)
+
+	if err == nil {
+		t.Fatal("expected the dial to fail when the handshake is never answered")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("expected the dial to give up after its timeout, it took %v", elapsed)
+	}
+}
+
+func TestDialConnection_TimeoutDoesNotEndTheConnection(t *testing.T) {
+	srv, listens := listenRecorder(t)
+	log, _ := logger.Setup(logger.Config{Level: 100})
+
+	const timeout = 50 * time.Millisecond
+	conn, err := dialConnection(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http"), timeout, 0, &mockAuthProvider{}, log)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	time.Sleep(3 * timeout)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = conn.Run(ctx) }()
+
+	topic := model.NewUserTopic(model.PubSubTopicCommunityPoints, "123")
+	if err := conn.Subscribe([]*model.PubSubTopic{topic}); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+	select {
+	case got := <-listens:
+		if got != topic.String() {
+			t.Fatalf("expected LISTEN for %q, got %q", topic.String(), got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection stopped working once the dial timeout had passed")
 	}
 }
