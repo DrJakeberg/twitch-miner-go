@@ -123,6 +123,9 @@ const (
 	StartupMaxRetries = 1
 	// StartupWorkers is the number of concurrent workers for parallel startup operations.
 	StartupWorkers = 5
+	// DefaultPubSubDialTimeout bounds the WebSocket handshake with the PubSub
+	// server; a peer that never answers the upgrade must not block its caller.
+	DefaultPubSubDialTimeout = 30 * time.Second
 	// DefaultPubSubPingInterval is the interval between PubSub PING messages.
 	DefaultPubSubPingInterval = 4 * time.Minute
 	// DefaultPubSubPongTimeout is the timeout waiting for a PONG response.
