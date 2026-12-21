@@ -149,11 +149,14 @@ func describeTopics(topics []*model.PubSubTopic) string {
 	return strings.Join(parts, ", ")
 }
 
-// Unsubscribe removes topics from their respective connections.
-func (p *Pool) Unsubscribe(topics []*model.PubSubTopic) error {
+// Unsubscribe removes topics from their respective connections. It returns
+// the topics that could not be unsubscribed and still occupy a connection, so
+// callers can retry them later. Topics held by no connection count as removed.
+func (p *Pool) Unsubscribe(topics []*model.PubSubTopic) []*model.PubSubTopic {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	var failed []*model.PubSubTopic
 	for _, topic := range topics {
 		found := false
 		topicStr := topic.String()
@@ -164,6 +167,7 @@ func (p *Pool) Unsubscribe(topics []*model.PubSubTopic) error {
 					if err := conn.Unsubscribe([]*model.PubSubTopic{topic}); err != nil {
 						p.log.Error("Failed to unsubscribe topic",
 							"topic", topicStr, "error", err)
+						failed = append(failed, topic)
 					}
 					found = true
 					break
@@ -178,7 +182,7 @@ func (p *Pool) Unsubscribe(topics []*model.PubSubTopic) error {
 			p.log.Warn("Topic not found in any connection", "topic", topicStr)
 		}
 	}
-	return nil
+	return failed
 }
 
 // UnsubscribeStreamer removes all topics associated with a specific streamer.
@@ -204,7 +208,10 @@ func (p *Pool) UnsubscribeStreamer(streamer *model.Streamer) error {
 	p.log.Debug("Unsubscribing from streamer topics",
 		"streamer", streamer.Username, "count", len(topicsToRemove))
 
-	return p.Unsubscribe(topicsToRemove)
+	if failed := p.Unsubscribe(topicsToRemove); len(failed) > 0 {
+		return fmt.Errorf("%d topics could not be unsubscribed: %s", len(failed), describeTopics(failed))
+	}
+	return nil
 }
 
 // Run starts all connections and routes messages to the handler.

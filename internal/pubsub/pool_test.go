@@ -280,7 +280,9 @@ func TestReconnect_CarriesOverTopicsChangedWhileDialing(t *testing.T) {
 	if failed := pool.Subscribe(ctx, []*model.PubSubTopic{added}); len(failed) != 0 {
 		t.Fatalf("unexpected failures while reconnecting: %d", len(failed))
 	}
-	_ = pool.Unsubscribe([]*model.PubSubTopic{removed})
+	if failed := pool.Unsubscribe([]*model.PubSubTopic{removed}); len(failed) != 0 {
+		t.Fatalf("unexpected unsubscribe failures while reconnecting: %d", len(failed))
+	}
 	close(release)
 
 	res := <-done
@@ -290,5 +292,29 @@ func TestReconnect_CarriesOverTopicsChangedWhileDialing(t *testing.T) {
 	want := topicStrings([]*model.PubSubTopic{kept, added})
 	if got := topicStrings(res.conn.Topics()); !slices.Equal(got, want) {
 		t.Fatalf("expected the new connection to hold %v, got %v", want, got)
+	}
+}
+
+func TestUnsubscribe_ReturnsTopicsStillHeld(t *testing.T) {
+	pool, _ := newTestPool(t)
+	topic := model.NewStreamerTopic(model.PubSubTopicRaid, testStreamer("somechannel", "42"))
+	if failed := pool.Subscribe(context.Background(), []*model.PubSubTopic{topic}); len(failed) != 0 {
+		t.Fatalf("unexpected failures: %d", len(failed))
+	}
+
+	// No write loop drains the test connection, so its queue eventually fills
+	// and the UNLISTEN cannot be queued.
+	conn := pool.conns[0]
+	for len(conn.writeCh) < cap(conn.writeCh) {
+		conn.writeCh <- []byte("{}")
+	}
+
+	failed := pool.Unsubscribe([]*model.PubSubTopic{topic})
+
+	if got := topicStrings(failed); !slices.Equal(got, []string{topic.String()}) {
+		t.Fatalf("expected %s to be returned as still subscribed, got %v", topic.String(), got)
+	}
+	if got := pool.TotalTopicCount(); got != 1 {
+		t.Fatalf("expected the topic to still occupy its connection, pool holds %d topics", got)
 	}
 }

@@ -67,7 +67,7 @@ func (m *Miner) syncEventTopics(ctx context.Context, s *model.Streamer, live boo
 // reconcileEventTopics subscribes the enabled event topics while the channel
 // is live, keeps them for eventTopicGrace after it went offline, and drops
 // them afterwards. Topics the pool could not subscribe are retried on the
-// next call.
+// next call, and so are topics that could not be unsubscribed.
 func (m *Miner) reconcileEventTopics(ctx context.Context, s *model.Streamer, live bool, now time.Time) {
 	s.Mu.RLock()
 	channelID := s.ChannelID
@@ -107,12 +107,11 @@ func (m *Miner) reconcileEventTopics(ctx context.Context, s *model.Streamer, liv
 	toAdd := withoutTopics(wanted, state.topics)
 	toRemove := withoutTopics(state.topics, wanted)
 	if len(toRemove) > 0 {
-		if err := m.unsubscribeTopics(toRemove); err != nil {
-			m.log.Warn("Failed to unsubscribe event topics",
-				"streamer", username, "error", err)
-		}
-		state.topics = withoutTopics(state.topics, toRemove)
-		m.log.Debug("Unsubscribed event topics", "streamer", username, "count", len(toRemove))
+		failed := m.unsubscribeTopics(toRemove)
+		unsubscribed := withoutTopics(toRemove, failed)
+		state.topics = withoutTopics(state.topics, unsubscribed)
+		m.log.Debug("Unsubscribed event topics",
+			"streamer", username, "count", len(unsubscribed), "failed", len(failed))
 	}
 	if len(toAdd) > 0 {
 		failed := m.subscribeTopics(ctx, toAdd)
