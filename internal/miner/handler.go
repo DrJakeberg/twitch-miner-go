@@ -168,7 +168,7 @@ func (m *Miner) handleStreamUp(ctx context.Context, streamer *model.Streamer) {
 	m.updateChatPresence(streamer, true)
 	// IsOnline is only set by the next online check; stream-up already
 	// means live, and a raid or prediction can start right away.
-	m.syncEventTopics(ctx, streamer, true)
+	m.queueEventTopicSync(streamer, true)
 }
 
 func (m *Miner) handleStreamDown(ctx context.Context, streamer *model.Streamer) {
@@ -187,7 +187,7 @@ func (m *Miner) handleStreamDown(ctx context.Context, streamer *model.Streamer) 
 	}
 
 	m.updateChatPresence(streamer, false)
-	m.syncEventTopics(ctx, streamer, false)
+	m.queueEventTopicSync(streamer, false)
 }
 
 func (m *Miner) handleViewCount(ctx context.Context, msg *model.Message, streamer *model.Streamer) {
@@ -207,7 +207,7 @@ func (m *Miner) handleViewCount(ctx context.Context, msg *model.Message, streame
 				"streamer", streamer.Username, "error", err)
 			return
 		}
-		m.syncEventTopicsToOnlineState(ctx, streamer)
+		m.queueEventTopicSyncForOnlineState(streamer)
 	}
 }
 

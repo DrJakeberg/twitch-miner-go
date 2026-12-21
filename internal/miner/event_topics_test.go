@@ -246,9 +246,11 @@ func TestEventTopics_FollowStreamUpAndDown(t *testing.T) {
 	ctx := context.Background()
 
 	m.handleStreamUp(ctx, s)
+	m.applyEventTopicRequests(ctx)
 	expectTopics(t, r, allEventTopics, "after stream-up")
 
 	m.handleStreamDown(ctx, s)
+	m.applyEventTopicRequests(ctx)
 	expectTopics(t, r, allEventTopics, "right after stream-down")
 
 	m.eventTopicsMu.Lock()
@@ -271,6 +273,7 @@ func TestCheckAllStreamersOnline_SubscribesEventTopicsOfLiveChannels(t *testing.
 	mock.online = map[string]bool{"livechannel": true}
 
 	m.checkAllStreamersOnline(context.Background())
+	m.applyEventTopicRequests(context.Background())
 
 	expectTopics(t, r, allEventTopics, "after the initial online check")
 }
@@ -303,5 +306,104 @@ func TestEventTopics_FailedUnsubscribesAreRetried(t *testing.T) {
 	m.eventTopicsMu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("expected no reconcile state once every topic is gone, got %d entries", remaining)
+	}
+}
+
+// setOfflineSince backdates when a channel holding event topics went offline.
+func setOfflineSince(m *Miner, channelID string, since time.Time) {
+	m.eventTopicsMu.Lock()
+	defer m.eventTopicsMu.Unlock()
+	m.eventTopics[channelID].offlineSince = since
+}
+
+func TestCheckStreamersOnline_DropsEventTopicsAfterGrace(t *testing.T) {
+	m, _ := newTestMiner(t)
+	r := recordTopics(m)
+	s := trackedChannel(m)
+	ctx := context.Background()
+
+	m.reconcileEventTopics(ctx, s, true, time.Now())
+
+	setOfflineSince(m, s.ChannelID, time.Now().Add(-eventTopicGrace+time.Minute))
+	if err := m.checkStreamersOnline(ctx); err != nil {
+		t.Fatalf("checkStreamersOnline: %v", err)
+	}
+	m.applyEventTopicRequests(ctx)
+	expectTopics(t, r, allEventTopics, "offline for less than the grace period")
+
+	setOfflineSince(m, s.ChannelID, time.Now().Add(-eventTopicGrace-time.Second))
+	if err := m.checkStreamersOnline(ctx); err != nil {
+		t.Fatalf("checkStreamersOnline: %v", err)
+	}
+	m.applyEventTopicRequests(ctx)
+	expectTopics(t, r, []string{}, "offline for longer than the grace period")
+}
+
+func TestQueueEventTopicSync_LatestRequestWins(t *testing.T) {
+	m, _ := newTestMiner(t)
+	r := recordTopics(m)
+	s := trackedChannel(m)
+
+	m.queueEventTopicSync(s, true)
+	m.queueEventTopicSync(s, false)
+	m.applyEventTopicRequests(context.Background())
+
+	if subscribe, _ := r.calls(); subscribe != 0 {
+		t.Fatalf("expected only the latest request (offline) to be applied, got %d subscribe calls", subscribe)
+	}
+}
+
+func TestEventTopicSync_StreamEventsDoNotWaitForPubSub(t *testing.T) {
+	m, mock := newTestMiner(t)
+	m.chat = chat.NewManager("testaccount", "token", m.log)
+	first := trackedChannel(m)
+	second := model.NewStreamer("otherchannel")
+	second.ChannelID = "200"
+	second.Settings = &model.StreamerSettings{FollowRaid: true}
+	m.streamers = append(m.streamers, second)
+	mock.online = map[string]bool{"livechannel": true, "otherchannel": true}
+
+	// A subscribe that hangs, like a dial to a peer that never answers.
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	m.subscribeTopics = func(context.Context, []*model.PubSubTopic) []*model.PubSubTopic {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	worker := make(chan struct{})
+	go func() {
+		defer close(worker)
+		_ = m.runEventTopicSync(ctx)
+	}()
+	t.Cleanup(func() {
+		close(release)
+		cancel()
+		<-worker
+	})
+
+	m.handleStreamUp(ctx, first)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the event-topic worker never started subscribing")
+	}
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		m.handleStreamUp(ctx, second)
+		m.handleStreamDown(ctx, second)
+		_ = m.checkStreamersOnline(ctx)
+	}()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream events and online checks waited for a hanging PubSub subscribe")
 	}
 }

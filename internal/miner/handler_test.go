@@ -71,7 +71,9 @@ func newTestMiner(t *testing.T) (*Miner, *mockTwitch) {
 		eventsPredictions: make(map[string]*model.EventPrediction),
 		pendingTimers:     make(map[string]*time.Timer),
 		lastWatching:      make(map[string]bool),
-		eventTopics:       make(map[string]*eventTopicState),
+		eventTopics:        make(map[string]*eventTopicState),
+		eventTopicRequests: make(map[string]eventTopicRequest),
+		eventTopicWake:     make(chan struct{}, 1),
 		subscribeTopics: func(context.Context, []*model.PubSubTopic) []*model.PubSubTopic {
 			return nil
 		},

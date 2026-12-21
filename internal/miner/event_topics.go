@@ -48,26 +48,79 @@ func (m *Miner) streamerEventTopics(s *model.Streamer) []*model.PubSubTopic {
 	return topics
 }
 
-// syncEventTopicsToOnlineState reconciles a channel's event topics with its
-// online state as last determined by an online check.
-func (m *Miner) syncEventTopicsToOnlineState(ctx context.Context, s *model.Streamer) {
+// eventTopicRequest asks for a channel's event topics to be reconciled with
+// whether it is live.
+type eventTopicRequest struct {
+	streamer *model.Streamer
+	live     bool
+}
+
+// queueEventTopicSyncForOnlineState queues a reconciliation of a channel's
+// event topics with its online state as last determined by an online check.
+func (m *Miner) queueEventTopicSyncForOnlineState(s *model.Streamer) {
 	s.Mu.RLock()
 	live := s.IsOnline
 	s.Mu.RUnlock()
 
-	m.syncEventTopics(ctx, s, live)
+	m.queueEventTopicSync(s, live)
 }
 
-// syncEventTopics reconciles a channel's event topics with whether it is live.
-// It is idempotent and meant to run after every online check.
-func (m *Miner) syncEventTopics(ctx context.Context, s *model.Streamer, live bool) {
-	m.reconcileEventTopics(ctx, s, live, time.Now())
+// queueEventTopicSync queues a reconciliation of a channel's event topics with
+// whether it is live. It never blocks: a channel's newer request replaces an
+// older one that has not been applied yet.
+func (m *Miner) queueEventTopicSync(s *model.Streamer, live bool) {
+	s.Mu.RLock()
+	channelID := s.ChannelID
+	s.Mu.RUnlock()
+	if channelID == "" {
+		return
+	}
+
+	m.eventTopicRequestsMu.Lock()
+	m.eventTopicRequests[channelID] = eventTopicRequest{streamer: s, live: live}
+	m.eventTopicRequestsMu.Unlock()
+
+	select {
+	case m.eventTopicWake <- struct{}{}:
+	default:
+	}
+}
+
+// runEventTopicSync applies queued reconciliations one at a time. Subscribing
+// can open a new PubSub connection, so this runs apart from the PubSub message
+// routing and the online checks, which only queue requests.
+func (m *Miner) runEventTopicSync(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-m.eventTopicWake:
+			m.applyEventTopicRequests(ctx)
+		}
+	}
+}
+
+// applyEventTopicRequests reconciles every channel with a queued request.
+func (m *Miner) applyEventTopicRequests(ctx context.Context) {
+	m.eventTopicRequestsMu.Lock()
+	requests := m.eventTopicRequests
+	m.eventTopicRequests = make(map[string]eventTopicRequest)
+	m.eventTopicRequestsMu.Unlock()
+
+	for _, req := range requests {
+		if ctx.Err() != nil {
+			return
+		}
+		m.reconcileEventTopics(ctx, req.streamer, req.live, time.Now())
+	}
 }
 
 // reconcileEventTopics subscribes the enabled event topics while the channel
 // is live, keeps them for eventTopicGrace after it went offline, and drops
-// them afterwards. Topics the pool could not subscribe are retried on the
-// next call, and so are topics that could not be unsubscribed.
+// them afterwards. Only runEventTopicSync calls it outside tests, so holding
+// eventTopicsMu across PubSub calls only delays a concurrent channel removal.
+// Topics the pool could not subscribe or unsubscribe are retried on the next
+// call.
 func (m *Miner) reconcileEventTopics(ctx context.Context, s *model.Streamer, live bool, now time.Time) {
 	s.Mu.RLock()
 	channelID := s.ChannelID
@@ -129,6 +182,10 @@ func (m *Miner) reconcileEventTopics(ctx context.Context, s *model.Streamer, liv
 // forgetEventTopics drops the event-topic state of a removed channel. Its
 // topics are unsubscribed together with the channel's other topics.
 func (m *Miner) forgetEventTopics(channelID string) {
+	m.eventTopicRequestsMu.Lock()
+	delete(m.eventTopicRequests, channelID)
+	m.eventTopicRequestsMu.Unlock()
+
 	m.eventTopicsMu.Lock()
 	delete(m.eventTopics, channelID)
 	m.eventTopicsMu.Unlock()
